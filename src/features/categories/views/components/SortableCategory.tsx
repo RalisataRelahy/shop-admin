@@ -56,42 +56,46 @@ export default function SortableCategory({
       style={style}
       className={`cat-row ${isActive ? "" : "inactive"}`}
     >
-      {/* Zone de drag uniquement */}
-      <div
-        className="cat-drag-handle"
-        {...attributes}
-        {...listeners}
-        title="Déplacer"
-      >
-        ☰
+      <div className="cat-row-main">
+        <div
+          className="cat-drag-handle"
+          {...attributes}
+          {...listeners}
+          title="Déplacer"
+          aria-label="Déplacer la catégorie"
+        >
+          ☰
+        </div>
+
         {isEditing ? (
-        <input
-          className="cat-edit-input"
-          autoFocus
-          value={editValue}
-          onChange={(e) => setEditValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              saveEditing(category.id);
-            }
+          <input
+            className="cat-edit-input"
+            autoFocus
+            value={editValue}
+            onChange={(e) => setEditValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                saveEditing(category.id);
+              }
 
-            if (e.key === "Escape") {
-              cancelEditing();
-            }
-          }}
-        />
-      ) : (
-        <span className="cat-name">
-          {category.name}
-          {!isActive && (
-            <span className="cat-badge">
-              Désactivée
-            </span>
-          )}
-        </span>
-      )}
+              if (e.key === "Escape") {
+                e.preventDefault();
+                cancelEditing();
+              }
+
+              if (e.key === " ") {
+                e.stopPropagation();
+              }
+            }}
+          />
+        ) : (
+          <span className="cat-name">
+            {category.name}
+            {!isActive && <span className="cat-badge">Désactivée</span>}
+          </span>
+        )}
       </div>
-
 
       <div className="cat-actions">
         {isEditing ? (
