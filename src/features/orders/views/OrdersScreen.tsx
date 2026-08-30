@@ -6,9 +6,10 @@ import React, {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase } from '../../../supabase/config';
-import { IoChevronDown, IoChevronUp, IoRefresh, IoSearch } from 'react-icons/io5';
+import { IoChevronDown, IoChevronUp, IoRefresh, IoSearch, IoTimeOutline } from 'react-icons/io5';
 import { exportOrders } from '../data/ExportData';
 import { Button } from '@mui/material';
+import { toast } from 'react-toastify';
 import OrderPrint, {
   type PrintOrder,
 } from './components/OrderPrint';
@@ -60,7 +61,8 @@ export interface Order {
   client_name: string;
   created_at: string;
   order_items: OrderItemRow[];
-  pickup_time:string;
+  pickup_time: string;
+  archived_at: string | null;
 }
 
 // --- Noms de tables/colonnes réelles — à ajuster si besoin ---
@@ -120,13 +122,62 @@ const NEXT_ACTION_LABEL: Partial<Record<OrderStatus, string>> = {
   en_cours_de_livraison: 'Marquer livrée',
 };
 
-const STATUS_META: Record<OrderStatus, { label: string; color: string; bg: string }> = {
-  non_confirmer: { label: 'Non confirmée', color: '#D8281C', bg: '#FDE4E2' },
-  'reçue': { label: 'Reçue', color: '#4A6FA5', bg: '#E9F0F9' },
-  en_preparation: { label: 'En préparation', color: '#B8791F', bg: '#FBF0DF' },
-  en_cours_de_livraison: { label: 'En livraison', color: '#5B57A6', bg: '#ECEBF7' },
-  livree: { label: 'Livrée', color: '#128171', bg: '#EAF6F4' },
-  annulee: { label: 'Annulée', color: '#8A8D85', bg: '#EEEEEC' },
+// Palette "signal" — chaque statut a une couleur pleine (bandeau), une teinte
+// de fond très légère (carte) et une teinte "chip" pour les badges/pastilles.
+// Les couleurs sont volontairement saturées et bien distinctes entre elles
+// pour rester identifiables d'un coup d'œil, à distance, sans lire le texte.
+const STATUS_META: Record<
+  OrderStatus,
+  { label: string; solid: string; onSolid: string; tint: string; chipBg: string; chipText: string }
+> = {
+  non_confirmer: {
+    label: 'Non confirmée',
+    solid: '#E11D2E',
+    onSolid: '#FFFFFF',
+    tint: '#FDEDEE',
+    chipBg: '#FBD5D8',
+    chipText: '#8F1420',
+  },
+  'reçue': {
+    label: 'Reçue',
+    solid: '#2563EB',
+    onSolid: '#FFFFFF',
+    tint: '#EAF1FD',
+    chipBg: '#D6E4FB',
+    chipText: '#1E40AF',
+  },
+  en_preparation: {
+    label: 'En préparation',
+    solid: '#D97706',
+    onSolid: '#FFFFFF',
+    tint: '#FDF3E3',
+    chipBg: '#FBE3B8',
+    chipText: '#8A5209',
+  },
+  en_cours_de_livraison: {
+    label: 'En livraison',
+    solid: '#7C3AED',
+    onSolid: '#FFFFFF',
+    tint: '#F1EBFC',
+    chipBg: '#E0D2FA',
+    chipText: '#5B21B6',
+  },
+  livree: {
+    label: 'Livrée',
+    solid: '#059669',
+    onSolid: '#FFFFFF',
+    tint: '#E7F7F1',
+    chipBg: '#CBEFDF',
+    chipText: '#046C4E',
+  },
+  annulee: {
+    label: 'Annulée',
+    solid: '#6B7280',
+    onSolid: '#FFFFFF',
+    tint: '#F1F1F0',
+    chipBg: '#E2E2E0',
+    chipText: '#4B4E48',
+  },
 };
 
 const DELIVERY_MODE_LABEL: Record<string, string> = {
@@ -139,16 +190,20 @@ const PAYMENT_LABEL: Record<string, string> = {
   especes: 'Espèces',
 };
 
+// Couleurs "marque" — neutres, indépendantes des couleurs de statut pour ne
+// jamais entrer en collision avec elles (ex: le bouton d'action principal
+// n'est jamais vert/bleu/etc. pour ne pas se confondre avec un badge de statut).
 const COLORS = {
-  appleGreen: '#128171',
-  appleGreenDark: '#128171',
+  brand: '#128171',
+  brandDark: '#0E6659',
+  ink: '#1B1D1B',
   lightGray: '#F1F2F0',
   midGray: '#DEE0DB',
   offWhite: '#FAF8F4',
-  textDark: '#2E2E2B',
-  textMuted: '#8A8D85',
+  textDark: '#20221F',
+  textMuted: '#797C74',
   danger: '#C4453C',
-  urgent: '#D8281C',
+  urgent: '#E11D2E',
 };
 
 function formatPrice(value: number): string {
@@ -166,6 +221,11 @@ function formatDate(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+function minutesSince(iso: string): number {
+  const diffMs = Date.now() - new Date(iso).getTime();
+  return Math.max(0, Math.round(diffMs / 60000));
 }
 
 function matchesSearch(order: Order, query: string): boolean {
@@ -193,13 +253,19 @@ function matchesSearch(order: Order, query: string): boolean {
 // ============================================================================
 // COMPOSANT PRINCIPAL
 // ============================================================================
-export default function OrdersDashboard(): React.JSX.Element {
+interface OrdersDashboardProps {
+  view?: 'active' | 'archived';
+}
+
+export default function OrdersDashboard({ view = 'active' }: OrdersDashboardProps): React.JSX.Element {
+  const isArchiveView = view === 'archived';
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeFilter, setActiveFilter] = useState<OrderStatus | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [pendingArchiveId, setPendingArchiveId] = useState<string | null>(null);
+  const [pendingPermanentDeleteId, setPendingPermanentDeleteId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
@@ -239,7 +305,7 @@ export default function OrdersDashboard(): React.JSX.Element {
           ?? order.payment_method,
 
         totalPrice: order.total_price,
-        pickupTime:order.pickup_time,
+        pickupTime: order.pickup_time,
         createdAt: order.created_at,
 
         notes: order.notes,
@@ -279,16 +345,16 @@ export default function OrdersDashboard(): React.JSX.Element {
 
   // --- READ : chargement initial (commandes du jour + articles joints) ---
   const fetchTodayOrders = useCallback(async (): Promise<void> => {
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-
-    const endOfDay = new Date();
-    endOfDay.setHours(23, 59, 59, 999);
-
-    const { data, error } = await supabase
+    let query = supabase
       .from(ORDERS_TABLE)
       .select(ORDER_SELECT_QUERY)
       .order('created_at', { ascending: false });
+
+    query = isArchiveView
+      ? query.not('archived_at', 'is', null)
+      : query.is('archived_at', null);
+
+    const { data, error } = await query;
 
     if (!error && data) {
       setOrders(data as unknown as Order[]);
@@ -298,7 +364,7 @@ export default function OrdersDashboard(): React.JSX.Element {
       setErrorMessage('Impossible de charger les commandes.');
     }
     setLoading(false);
-  }, []);
+  }, [isArchiveView]);
 
   const handleManualRefresh = useCallback(() => {
     setLoading(true);
@@ -319,7 +385,11 @@ export default function OrdersDashboard(): React.JSX.Element {
     return data as unknown as Order;
   }, []);
 
-  // --- Audio : déblocage, activation, contrôle de l'alarme ---
+  const belongsToCurrentView = useCallback(
+    (order: Order): boolean => (isArchiveView ? Boolean(order.archived_at) : !order.archived_at),
+    [isArchiveView]
+  );
+
   // --- Chargement initial + abonnement temps réel (INSERT / UPDATE / DELETE) ---
   useEffect(() => {
     fetchTodayOrders();
@@ -332,7 +402,7 @@ export default function OrdersDashboard(): React.JSX.Element {
         async (payload) => {
           if (payload.eventType === 'INSERT' && payload.new) {
             const fullOrder = await fetchOrderWithItems((payload.new as Order).id);
-            if (fullOrder) {
+            if (fullOrder && belongsToCurrentView(fullOrder)) {
               setOrders((prev) => [fullOrder, ...prev]);
               setLastSyncedAt(new Date());
             }
@@ -340,7 +410,10 @@ export default function OrdersDashboard(): React.JSX.Element {
             const updatedId = (payload.new as Order).id;
             const fullOrder = await fetchOrderWithItems(updatedId);
             if (fullOrder) {
-              setOrders((prev) => prev.map((o) => (o.id === updatedId ? fullOrder : o)));
+              setOrders((prev) => {
+                const withoutUpdated = prev.filter((o) => o.id !== updatedId);
+                return belongsToCurrentView(fullOrder) ? [fullOrder, ...withoutUpdated] : withoutUpdated;
+              });
               setLastSyncedAt(new Date());
             }
           } else if (payload.eventType === 'DELETE' && payload.old) {
@@ -358,7 +431,7 @@ export default function OrdersDashboard(): React.JSX.Element {
       supabase.removeChannel(ordersSubscription);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchTodayOrders, fetchOrderWithItems]);
+  }, [fetchTodayOrders, fetchOrderWithItems, belongsToCurrentView]);
 
   // --- UPDATE : changement de statut, avec mise à jour optimiste ---
   const handleUpdateStatus = useCallback(async (orderId: string, newStatus: OrderStatus): Promise<void> => {
@@ -392,24 +465,63 @@ export default function OrdersDashboard(): React.JSX.Element {
   }, []);
 
   // --- DELETE : suppression confirmée (optimiste, restaurée en cas d'échec) ---
-  const confirmDelete = useCallback(async (): Promise<void> => {
-    if (!pendingDeleteId) return;
-    const idToDelete = pendingDeleteId;
-    setPendingDeleteId(null);
+  const confirmArchive = useCallback(async (): Promise<void> => {
+    if (!pendingArchiveId) return;
+    const idToArchive = pendingArchiveId;
+    setPendingArchiveId(null);
 
-    const removedOrder = orders.find((o) => o.id === idToDelete) ?? null;
+    const archivedOrder = orders.find((o) => o.id === idToArchive) ?? null;
+    setOrders((prev) => prev.filter((o) => o.id !== idToArchive));
+
+    const { error } = await supabase
+      .from(ORDERS_TABLE)
+      .update({ archived_at: new Date().toISOString() })
+      .eq('id', idToArchive);
+    if (error) {
+      setErrorMessage(`Échec de la suppression : ${error.message}`);
+      if (archivedOrder) {
+        setOrders((prev) => [archivedOrder, ...prev].sort(
+          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+        ));
+      }
+      return;
+    }
+    toast.success('Commande archivée.');
+  }, [pendingArchiveId, orders]);
+
+  const restoreOrder = useCallback(async (orderId: string): Promise<void> => {
+    const restoredOrder = orders.find((o) => o.id === orderId) ?? null;
+    setOrders((prev) => prev.filter((o) => o.id !== orderId));
+
+    const { error } = await supabase
+      .from(ORDERS_TABLE)
+      .update({ archived_at: null })
+      .eq('id', orderId);
+
+    if (error) {
+      setErrorMessage(`Impossible de restaurer la commande : ${error.message}`);
+      toast.error(`Impossible de restaurer la commande : ${error.message}`);
+      if (restoredOrder) setOrders((prev) => [restoredOrder, ...prev]);
+      return;
+    }
+    toast.success('Commande restaurée.');
+  }, [orders]);
+
+  const confirmPermanentDelete = useCallback(async (): Promise<void> => {
+    if (!pendingPermanentDeleteId) return;
+    const idToDelete = pendingPermanentDeleteId;
+    setPendingPermanentDeleteId(null);
+    const deletedOrder = orders.find((o) => o.id === idToDelete) ?? null;
     setOrders((prev) => prev.filter((o) => o.id !== idToDelete));
 
     const { error } = await supabase.from(ORDERS_TABLE).delete().eq('id', idToDelete);
     if (error) {
-      setErrorMessage(`Échec de la suppression : ${error.message}`);
-      if (removedOrder) {
-        setOrders((prev) => [removedOrder, ...prev].sort(
-          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-        ));
-      }
+      setErrorMessage(`Impossible de supprimer la commande : ${error.message}`);
+      if (deletedOrder) setOrders((prev) => [deletedOrder, ...prev]);
+      return;
     }
-  }, [pendingDeleteId, orders]);
+    toast.success('Commande supprimée définitivement.');
+  }, [pendingPermanentDeleteId, orders]);
 
   const counts = useMemo(() => {
     const base: Record<string, number> = { all: orders.length };
@@ -446,14 +558,14 @@ export default function OrdersDashboard(): React.JSX.Element {
     <div style={styles.page} className="orders-page">
       <style>{`
         @keyframes pulse {
-          0% { box-shadow: 0 0 0 0 rgba(124,187,63,0.45); }
-          70% { box-shadow: 0 0 0 8px rgba(124,187,63,0); }
-          100% { box-shadow: 0 0 0 0 rgba(124,187,63,0); }
+          0% { box-shadow: 0 0 0 0 rgba(18,129,113,0.4); }
+          70% { box-shadow: 0 0 0 8px rgba(18,129,113,0); }
+          100% { box-shadow: 0 0 0 0 rgba(18,129,113,0); }
         }
         @keyframes pulseUrgent {
-          0% { box-shadow: 0 0 0 0 rgba(216,40,28,0.35); }
-          70% { box-shadow: 0 0 0 7px rgba(216,40,28,0); }
-          100% { box-shadow: 0 0 0 0 rgba(216,40,28,0); }
+          0% { box-shadow: 0 0 0 0 rgba(225,29,46,0.45); }
+          70% { box-shadow: 0 0 0 9px rgba(225,29,46,0); }
+          100% { box-shadow: 0 0 0 0 rgba(225,29,46,0); }
         }
         @keyframes fadeIn {
           from { opacity: 0; transform: translateY(6px); }
@@ -463,32 +575,58 @@ export default function OrdersDashboard(): React.JSX.Element {
           .order-card, .items-panel { animation: none !important; }
           .live-dot, .urgent-dot { animation: none !important; }
         }
-        .order-card { animation: fadeIn 0.22s ease-out; transition: box-shadow 0.18s ease, border-color 0.18s ease, background-color 0.2s ease; }
-        .order-card:hover { box-shadow: 0 4px 14px rgba(46,46,43,0.06); border-color: #D8DAD5; }
+        .order-card {height: 200px; animation: fadeIn 0.22s ease-out; transition: box-shadow 0.18s ease, transform 0.18s ease; margin-bottom:10px}
+        .order-card:hover { box-shadow: 0 8px 22px rgba(27,29,27,0.10); transform: translateY(-2px); }
         .filter-pill { transition: background-color 0.15s ease, color 0.15s ease, transform 0.1s ease; }
         .filter-pill:active { transform: scale(0.97); }
         .icon-btn { transition: background-color 0.15s ease, transform 0.1s ease; }
         .icon-btn:active { transform: scale(0.96); }
-        .primary-action { transition: background-color 0.15s ease, transform 0.1s ease; }
-        .primary-action:hover { filter: brightness(1.05); }
+        .primary-action { transition: filter 0.15s ease, transform 0.1s ease; }
+        .primary-action:hover { filter: brightness(1.15); }
         .primary-action:active { transform: scale(0.97); }
         select.status-select { transition: border-color 0.15s ease; }
-        select.status-select:hover { border-color: ${COLORS.appleGreen}; }
+        select.status-select:hover { border-color: ${COLORS.brand}; }
         .search-input:focus, select.status-select:focus, button:focus-visible {
-          outline: 2px solid ${COLORS.appleGreen};
+          outline: 2px solid ${COLORS.brand};
           outline-offset: 2px;
         }
         .live-dot { animation: pulse 2s infinite; }
-        .urgent-dot { animation: pulseUrgent 1.4s infinite; }
-        
+        .urgent-dot { animation: pulseUrgent 1.3s infinite; background-color: #FFFFFF !important; }
+
+        /* Liste ligne par ligne : une commande = une bande horizontale.
+           La couleur de statut se lit en bordure gauche, sur toute la
+           hauteur de la ligne, visible même en défilement rapide. */
+        .orders-list {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .orders-row-scan {
+          display: flex;
+          align-items: center;
+          gap: clamp(10px, 2vw, 10px);
+          flex-wrap: wrap;
+          cursor: pointer;
+        }
+        .orders-row-actions {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+
         /* Ultra-responsive breakpoints */
         @media (max-width: 1200px) {
           .orders-page { padding: 20px 16px 40px; }
           .orders-header { gap: 8px; }
           .orders-title { font-size: 22px; }
-          .orders-meta-grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); column-gap: 12px; row-gap: 6px; }
+          .orders-col-meta { display: none; }
         }
-        
+
+        @media (max-width: 900px) {
+          .orders-col-delivery { display: none; }
+        }
+
         @media (max-width: 768px) {
           .orders-page { padding: 16px 12px 36px; max-width: 100%; }
           .orders-header { flex-direction: column; align-items: flex-start; gap: 12px; }
@@ -499,30 +637,32 @@ export default function OrdersDashboard(): React.JSX.Element {
           .orders-search-wrap { max-width: 100%; width: 100%; }
           .orders-filter-bar { gap: 6px; }
           .filter-pill { padding: 6px 10px; font-size: 12px; }
-          .orders-card { padding: 12px 14px; }
-          .orders-card-body { flex-direction: column; gap: 12px; }
-          .orders-card-main { flex: 1 1 100%; }
-          .orders-card-actions { justify-content: flex-start; flex-wrap: wrap; width: 100%; gap: 6px; }
-          .orders-meta-grid { grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); column-gap: 10px; row-gap: 6px; }
-          .orders-meta-label { font-size: 10px; }
-          .orders-meta-value { font-size: 12px; }
-          .orders-primary-btn { padding: 8px 12px; font-size: 12px; flex: 1 1 auto; }
+          .orders-row { padding: 10px 12px; }
+          .orders-row-scan { gap: 8px 12px; }
+          .orders-client-name { font-size: 13.5px; max-width: 40vw; }
+          .orders-col-wait { display: none; }
+          .orders-total-value { font-size: 15px; }
+          .orders-primary-btn { padding: 9px 12px; font-size: 12px; flex: 1 1 auto; }
           .orders-select { padding: 8px 10px; font-size: 12px; }
-          .orders-status-badge { font-size: 11px; padding: 2px 8px; }
-          .orders-notes { font-size: 12px; margin-top: 8px; }
-          .orders-expand-toggle { font-size: 12px; margin-top: 8px; }
+          .orders-notes { font-size: 12px; margin-top: 6px; }
+          .orders-expand-toggle { font-size: 12px; }
           .orders-item-row { gap: 10px; }
           .orders-item-thumb { width: 36px; height: 36px; }
           .orders-item-name { font-size: 12px; }
           .orders-item-qty { font-size: 11px; }
           .orders-item-total { font-size: 12px; }
-          .orders-print-btn { padding: 8px 10px; font-size: 12px; }
-          .orders-delete-btn { padding: 8px 8px; font-size: 12px; }
+          .orders-print-btn { padding: 7px 10px; font-size: 11.5px; }
+          .orders-delete-btn { padding: 7px 8px; font-size: 11.5px; }
           .orders-empty-state { padding: 40px 15px; }
           .orders-empty-title { font-size: 14px; }
           .orders-empty-text { font-size: 12px; }
         }
-        
+
+        @media (max-width: 560px) {
+          .orders-col-payment { display: none; }
+          .orders-col-items { display: none; }
+        }
+
         @media (max-width: 480px) {
           .orders-page { padding: 12px 8px 28px; }
           .orders-header { gap: 10px; }
@@ -533,27 +673,24 @@ export default function OrdersDashboard(): React.JSX.Element {
           .orders-search-input { font-size: 12px; }
           .orders-filter-bar { gap: 4px; overflow-x: auto; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
           .filter-pill { padding: 5px 9px; font-size: 11px; flex-shrink: 0; }
-          .orders-list { gap: 10px; }
-          .orders-card { padding: 10px 12px; border-radius: 12px; }
-          .orders-card-body { flex-direction: column; gap: 10px; }
-          .orders-card-main { width: 100%; }
-          .orders-card-top-row { gap: 8px; margin-bottom: 8px; }
-          .orders-order-id { font-size: 12px; }
-          .orders-card-actions { flex-direction: column; width: 100%; }
-          .orders-primary-btn { width: 100%; padding: 10px 12px; font-size: 13px; order: -1; }
+          .orders-list { gap: 8px; }
+          .orders-row { border-radius: 10px; padding: 10px; }
+          .orders-row-scan { gap: 6px 10px; }
+          .orders-client-name { font-size: 13px; max-width: 34vw; }
+          .orders-status-chip { font-size: 10px; padding: 3px 8px; }
+          .orders-order-id { display: none; }
+          .orders-row-actions { width: 100%; }
+          .orders-primary-btn { width: 100%; padding: 10px 12px; font-size: 12.5px; order: -1; }
           .orders-select { width: 100%; padding: 9px 10px; font-size: 12px; }
-          .orders-print-btn { width: 100%; padding: 10px 12px; font-size: 12px; }
-          .orders-delete-btn { width: 100%; padding: 10px 12px; font-size: 12px; }
-          .orders-meta-grid { grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); column-gap: 8px; row-gap: 5px; }
-          .orders-meta-label { font-size: 9px; }
-          .orders-meta-value { font-size: 11px; }
-          .orders-items-panel { margin-top: 6px; padding-top: 10px; gap: 8px; }
+          .orders-print-row { width: 100%; }
+          .orders-print-btn { flex: 1 1 auto; padding: 9px 10px; font-size: 11.5px; }
+          .orders-delete-btn { padding: 9px 10px; font-size: 11.5px; }
+          .orders-items-panel { margin-top: 8px; padding-top: 10px; gap: 8px; }
           .orders-item-thumb { width: 32px; height: 32px; }
           .orders-item-info { flex: 1; }
           .orders-item-name { font-size: 11px; }
           .orders-item-qty { font-size: 10px; }
           .orders-item-total { font-size: 11px; }
-          .orders-status-badge { font-size: 10px; padding: 2px 6px; gap: 3px; }
           .orders-expand-toggle { font-size: 11px; gap: 3px; }
           .orders-empty-state { padding: 30px 12px; border-radius: 12px; }
           .orders-empty-title { font-size: 13px; margin-bottom: 5px; }
@@ -561,11 +698,10 @@ export default function OrdersDashboard(): React.JSX.Element {
           .orders-dialog { padding: 18px; max-width: 90vw; }
           .orders-dialog-text { font-size: 13px; margin-bottom: 16px; }
         }
-        
+
         @media (max-width: 360px) {
           .orders-page { padding: 10px 6px 24px; }
           .orders-title { font-size: 16px; }
-          .orders-card { padding: 8px 10px; }
           .filter-pill { padding: 4px 8px; font-size: 10px; }
           .orders-primary-btn { padding: 8px 10px; font-size: 12px; }
         }
@@ -573,7 +709,7 @@ export default function OrdersDashboard(): React.JSX.Element {
 
       <header style={styles.header} className="orders-header">
         <div>
-          <h1 style={styles.title} className="orders-title">Commandes</h1>
+          <h1 style={styles.title} className="orders-title">{isArchiveView ? 'Archives' : 'Commandes'}</h1>
           <div style={styles.liveRow} className="orders-live-row">
             <span className="live-dot" style={styles.liveDot} />
             <span style={styles.liveText} className="orders-live-text">
@@ -594,19 +730,19 @@ export default function OrdersDashboard(): React.JSX.Element {
         </div>
 
         <div style={styles.headerActions} className="orders-header-actions">
-          <Button onClick={exportOrders} variant="outlined" size="small">
+          {!isArchiveView && <Button onClick={exportOrders} variant="outlined" size="small">
             Exporter les commandes
-          </Button>
+          </Button>}
 
           <div style={styles.totalBadge} className="orders-header-badge">
             <span style={styles.totalNumber}>{orders.length}</span>
-            <span style={styles.totalLabel}>commande{orders.length > 1 ? 's' : ''}</span>
+            <span style={styles.totalLabel}>{isArchiveView ? 'archivée' : 'commande'}{orders.length > 1 ? 's' : ''}</span>
           </div>
 
-          <div style={styles.totalBadge} className="orders-header-badge">
-            <span style={styles.totalNumber}>{formatPrice(todayRevenue)}</span>
+          {!isArchiveView && <div style={{ ...styles.totalBadge, borderColor: COLORS.brand, backgroundColor: '#EFF8F6' }} className="orders-header-badge">
+            <span style={{ ...styles.totalNumber, color: COLORS.brandDark }}>{formatPrice(todayRevenue)}</span>
             <span style={styles.totalLabel}>encaissé aujourd'hui</span>
-          </div>
+          </div>}
         </div>
       </header>
 
@@ -645,7 +781,7 @@ export default function OrdersDashboard(): React.JSX.Element {
               label={STATUS_META[s].label}
               count={counts[s] ?? 0}
               active={activeFilter === s}
-              color={STATUS_META[s].color}
+              color={STATUS_META[s].solid}
               onClick={() => setActiveFilter(s)}
             />
           ))}
@@ -660,12 +796,14 @@ export default function OrdersDashboard(): React.JSX.Element {
         </div>
       ) : filteredOrders.length === 0 ? (
         <div style={styles.emptyState} className="orders-empty-state">
-          <p style={styles.emptyTitle} className="orders-empty-title">Aucune commande</p>
+          <p style={styles.emptyTitle} className="orders-empty-title">{isArchiveView ? 'Aucune archive' : 'Aucune commande'}</p>
           <p style={styles.emptyText} className="orders-empty-text">
             {searchQuery
               ? 'Aucune commande ne correspond à votre recherche.'
               : activeFilter === 'all'
-                ? 'Les nouvelles commandes apparaîtront ici automatiquement.'
+                ? isArchiveView
+                  ? 'Les commandes archivées apparaîtront ici.'
+                  : 'Les nouvelles commandes apparaîtront ici automatiquement.'
                 : 'Aucune commande ne correspond à ce statut pour le moment.'}
           </p>
         </div>
@@ -677,9 +815,12 @@ export default function OrdersDashboard(): React.JSX.Element {
               order={order}
               isUpdating={updatingId === order.id}
               expanded={expandedIds.has(order.id)}
+              isArchiveView={isArchiveView}
               onToggleExpanded={toggleExpanded}
               onStatusChange={handleUpdateStatus}
-              onDeleteRequest={setPendingDeleteId}
+              onArchiveRequest={setPendingArchiveId}
+              onRestore={restoreOrder}
+              onPermanentDeleteRequest={setPendingPermanentDeleteId}
               onPrint={(order, type) =>
                 preparePrintOrder(order, type)
               }
@@ -715,11 +856,21 @@ export default function OrdersDashboard(): React.JSX.Element {
         document.body,
       )}
 
-      {pendingDeleteId && (
+      {pendingArchiveId && (
+        <ConfirmDialog
+          message="Archiver cette commande ? Elle ne sera pas supprimée et restera disponible dans les archives."
+          onCancel={() => setPendingArchiveId(null)}
+          onConfirm={confirmArchive}
+          confirmLabel="Archiver"
+        />
+      )}
+
+      {pendingPermanentDeleteId && (
         <ConfirmDialog
           message="Supprimer définitivement cette commande ? Cette action est irréversible."
-          onCancel={() => setPendingDeleteId(null)}
-          onConfirm={confirmDelete}
+          onCancel={() => setPendingPermanentDeleteId(null)}
+          onConfirm={confirmPermanentDelete}
+          confirmLabel="Supprimer définitivement"
         />
       )}
 
@@ -750,7 +901,7 @@ const FilterPill = React.memo(function FilterPill({
       onClick={onClick}
       style={{
         ...styles.pill,
-        backgroundColor: active ? (color ?? COLORS.textDark) : COLORS.lightGray,
+        backgroundColor: active ? (color ?? COLORS.ink) : COLORS.lightGray,
         color: active ? '#FFFFFF' : COLORS.textMuted,
       }}
     >
@@ -758,7 +909,7 @@ const FilterPill = React.memo(function FilterPill({
       <span
         style={{
           ...styles.pillCount,
-          backgroundColor: active ? 'rgba(255,255,255,0.22)' : 'rgba(46,46,43,0.08)',
+          backgroundColor: active ? 'rgba(255,255,255,0.25)' : 'rgba(32,34,31,0.08)',
           color: active ? '#FFFFFF' : COLORS.textMuted,
         }}
       >
@@ -772,18 +923,24 @@ const OrderCard = React.memo(function OrderCard({
   order,
   isUpdating,
   expanded,
+  isArchiveView,
   onToggleExpanded,
   onStatusChange,
-  onDeleteRequest,
+  onArchiveRequest,
+  onRestore,
+  onPermanentDeleteRequest,
   onPrint,
 }: {
   order: Order;
   isUpdating: boolean;
   expanded: boolean;
+  isArchiveView: boolean;
   onToggleExpanded: (orderId: string) => void;
   onStatusChange: (orderId: string, status: OrderStatus) => void;
   onPrint: (order: Order, type: 'commande' | 'livraison') => void;
-  onDeleteRequest: (orderId: string) => void;
+  onArchiveRequest: (orderId: string) => void;
+  onRestore: (orderId: string) => void;
+  onPermanentDeleteRequest: (orderId: string) => void;
 }) {
   const meta = STATUS_META[order.statut] ?? STATUS_META.non_confirmer;
   const items = order.order_items ?? [];
@@ -791,144 +948,81 @@ const OrderCard = React.memo(function OrderCard({
   const isUrgent = order.statut === 'non_confirmer';
   const nextStatus = NEXT_STATUS[order.statut];
   const nextLabel = NEXT_ACTION_LABEL[order.statut];
-  const cardBackgroundColor = isUrgent
-    ? '#f3b0a7'
-    : order.statut === 'reçue'
-      ? 'rgba(243, 243, 0, 0.37)'
-      : order.statut === 'en_preparation'
-        ? 'rgba(94, 255, 49, 0.34)'
-        : order.statut === 'en_cours_de_livraison'
-          ? 'rgba(67, 161, 173, 0.17)'
-          : order.statut === 'livree'
-            ? 'rgb(255, 255, 255)'
-            : '#626262';
+  const waitMinutes = minutesSince(order.created_at);
+  const deliveryLabel = order.delivery_mode === 'delivery'
+    ? `${DELIVERY_MODE_LABEL[order.delivery_mode]} · ${order.delivery_address}`
+    : DELIVERY_MODE_LABEL[order.delivery_mode] ?? order.delivery_mode;
 
   return (
     <div
-      className="order-card orders-card"
+      className="order-card orders-row"
       style={{
-        ...styles.card,
-        borderLeft: `6px solid ${isUrgent ? COLORS.urgent : meta.color}`,
-        borderColor: isUrgent ? '#f96653' : COLORS.midGray,
-        backgroundColor: cardBackgroundColor,
-        boxShadow: isUrgent ? '0 0 0 1px rgba(223, 15, 0, 0.7), 0 10px 24px rgba(255, 17, 0, 0.6)' : undefined,
+        ...styles.row,
+        backgroundColor: meta.tint,
+        borderLeft: `10px solid ${meta.solid}`,
+        boxShadow: isUrgent ? `0 0 0 2px ${meta.solid}` : `0 0 0 1px ${COLORS.midGray}`,
       }}
     >
-      <div style={styles.cardBody} className="orders-card-body">
-        <div style={styles.cardMain} className="orders-card-main">
-          <div style={styles.cardTopRow} className="orders-card-top-row">
-            <span style={styles.orderId} className="orders-order-id">#{order.id.slice(0, 8)}</span>
-            <span
-              style={{
-                ...styles.statusBadge,
-                color: isUrgent ? COLORS.urgent : meta.color,
-                backgroundColor: isUrgent ? '#FDE4E2' : meta.bg,
-              }}
-              className="orders-status-badge"
-            >
-              {isUrgent && <span className="urgent-dot" style={styles.urgentDot} />}
-              {meta.label}
-            </span>
-          </div>
+      {/* Ligne de lecture rapide : statut, client, montant — tout ce qu'il
+          faut voir d'un coup d'œil, même de loin. Cliquer déplie les articles. */}
+      <div
+        className="orders-row-scan"
+        onClick={() => (items.length > 0 ? onToggleExpanded(order.id) : undefined)}
+        role={items.length > 0 ? 'button' : undefined}
+      >
+        <span
+          className="orders-status-chip"
+          style={{ ...styles.statusChip, backgroundColor: meta.solid, color: meta.onSolid }}
+        >
+          {isUrgent && <span className="urgent-dot" style={styles.urgentDot} />}
+          {meta.label}
+        </span>
 
-          <div style={styles.metaGrid} className="orders-meta-grid">
-            <MetaItem label="Client" value={order.client_name} />
-            <MetaItem label="Téléphone" value={order.client_phone} />
-            <MetaItem label="Total" value={formatPrice(order.total_price)} emphasize />
+        <span style={styles.orderId} className="orders-order-id orders-col-meta">
+          #{order.id.slice(0, 6)} · {formatDate(order.created_at)}
+        </span>
 
-            <MetaItem
-              label="Récupération"
-              value={
-                order.delivery_mode === 'delivery'
-                  ? `${DELIVERY_MODE_LABEL[order.delivery_mode]} - ${order.delivery_address}`
-                  : DELIVERY_MODE_LABEL[order.delivery_mode] ?? order.delivery_mode
-              }
-            />
-            <MetaItem
-              label="Paiement"
-              value={PAYMENT_LABEL[order.payment_method] ?? order.payment_method}
-            />
-            <MetaItem label="Reçue le" value={formatDate(order.created_at)} />
-          </div>
+        <span style={styles.clientName} className="orders-client-name">{order.client_name}</span>
+        <span style={styles.clientPhone} className="orders-col-meta">{order.client_phone}</span>
 
-          {order.notes && <p style={styles.notes} className="orders-notes">{order.notes}</p>}
+        <span style={styles.metaChipNeutral} className="orders-col-delivery">{deliveryLabel}</span>
+        <span style={styles.metaChipNeutral} className="orders-col-payment">
+          {PAYMENT_LABEL[order.payment_method] ?? order.payment_method}
+        </span>
+        <span style={styles.metaChipNeutral} className="orders-col-items">
+          {itemCount} art.
+        </span>
 
-          {items.length > 0 && (
-            <button style={styles.expandToggle} className="orders-expand-toggle" onClick={() => onToggleExpanded(order.id)}>
-              {expanded ? (
-                <>
-                  Masquer les articles <IoChevronUp size={14} />
-                </>
-              ) : (
-                <>
-                  Voir les articles ({itemCount}) <IoChevronDown size={14} />
-                </>
-              )}
-            </button>
-          )}
-        </div>
-
-        <div style={styles.cardActions} className="orders-card-actions">
-          {nextStatus && nextLabel && (
-            <button
-              className="primary-action orders-primary-btn"
-              disabled={isUpdating}
-              onClick={() => onStatusChange(order.id, nextStatus)}
-              style={{
-                ...styles.primaryActionBtn,
-                backgroundColor: isUpdating ? COLORS.midGray : COLORS.appleGreenDark,
-                cursor: isUpdating ? 'default' : 'pointer',
-              }}
-            >
-              {isUpdating ? 'Mise à jour…' : nextLabel}
-            </button>
-          )}
-
-          <select
-            className="status-select orders-select"
-            value={order.statut}
-            disabled={isUpdating}
-            onChange={(e) => onStatusChange(order.id, e.target.value as OrderStatus)}
-            style={styles.select}
-            aria-label="Changer le statut manuellement"
+        {!isArchiveView && (
+          <span
+            className="orders-col-wait"
+            style={{ ...styles.waitBadge, color: isUrgent ? COLORS.urgent : COLORS.textMuted }}
           >
-            {STATUS_ORDER.map((s) => (
-              <option key={s} value={s}>
-                {STATUS_META[s].label}
-              </option>
-            ))}
-          </select>
-          {order.statut !== 'non_confirmer' && (
-            <>
-              <button
-                type="button"
-                onClick={() => onPrint(order, 'commande')}
-                className="orders-print-btn"
-                style={styles.printOrderBtn}
-              >
-                Bon de commande
-              </button>
+            <IoTimeOutline size={12} /> {waitMinutes} min
+          </span>
+        )}
+        {isArchiveView && order.archived_at && (
+          <span style={styles.metaChipNeutral} className="orders-col-meta">Archivée le {formatDate(order.archived_at)}</span>
+        )}
 
-              <button
-                type="button"
-                onClick={() => onPrint(order, 'livraison')}
-                className="orders-print-btn"
-                style={styles.printDeliveryBtn}
-              >
-                Ticket de cuisine
-              </button>
-            </>
-          )}
+        <span style={styles.totalValue} className="orders-total-value">{formatPrice(order.total_price)}</span>
+
+        {items.length > 0 && (
           <button
-            className="icon-btn orders-delete-btn"
-            onClick={() => onDeleteRequest(order.id)}
-            style={styles.deleteBtn}
-            aria-label="Supprimer la commande"
+            style={styles.expandToggle}
+            className="orders-expand-toggle"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleExpanded(order.id);
+            }}
+            aria-label={expanded ? 'Masquer les articles' : 'Voir les articles'}
           >
-            Supprimer
+            Voir les commandes{expanded ? <IoChevronUp size={16} /> : <IoChevronDown size={16} />}
           </button>
-        </div>
+        )}
       </div>
+
+      {order.notes && <p style={styles.notes} className="orders-notes">{order.notes}</p>}
 
       {expanded && items.length > 0 && (
         <div className="items-panel orders-items-panel" style={styles.itemsPanel}>
@@ -957,35 +1051,100 @@ const OrderCard = React.memo(function OrderCard({
           })}
         </div>
       )}
+
+      <div style={styles.rowActions} className="orders-row-actions" onClick={(e) => e.stopPropagation()}>
+        {!isArchiveView && nextStatus && nextLabel && (
+          <button
+            className="primary-action orders-primary-btn"
+            disabled={isUpdating}
+            onClick={() => onStatusChange(order.id, nextStatus)}
+            style={{
+              ...styles.primaryActionBtn,
+              backgroundColor: isUpdating ? COLORS.midGray : COLORS.ink,
+              cursor: isUpdating ? 'default' : 'pointer',
+            }}
+          >
+            {isUpdating ? 'Mise à jour…' : nextLabel}
+          </button>
+        )}
+
+        {!isArchiveView && <select
+          className="status-select orders-select"
+          value={order.statut}
+          disabled={isUpdating}
+          onChange={(e) => onStatusChange(order.id, e.target.value as OrderStatus)}
+          style={styles.select}
+          aria-label="Changer le statut manuellement"
+        >
+          {STATUS_ORDER.map((s) => (
+            <option key={s} value={s}>
+              {STATUS_META[s].label}
+            </option>
+          ))}
+        </select>}
+
+        {order.statut !== 'non_confirmer' && (
+          <div style={styles.printRow} className="orders-print-row">
+            <button
+              type="button"
+              onClick={() => onPrint(order, 'commande')}
+              className="orders-print-btn"
+              style={styles.printOrderBtn}
+            >
+              Bon de commande
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onPrint(order, 'livraison')}
+              className="orders-print-btn"
+              style={styles.printDeliveryBtn}
+            >
+              Ticket de cuisine
+            </button>
+          </div>
+        )}
+
+        {isArchiveView ? (
+          <button
+            className="icon-btn orders-delete-btn"
+            onClick={() => onRestore(order.id)}
+            style={{ ...styles.deleteBtn, color: COLORS.brandDark }}
+            aria-label="Restaurer la commande"
+          >
+            Restaurer
+          </button>
+        ) : (
+          <button
+            className="icon-btn orders-delete-btn"
+            onClick={() => onArchiveRequest(order.id)}
+            style={styles.deleteBtn}
+            aria-label="Archiver la commande"
+          >
+            Archiver
+          </button>
+        )}
+        <button
+          className="icon-btn orders-delete-btn"
+          onClick={() => onPermanentDeleteRequest(order.id)}
+          style={styles.deleteBtn}
+          aria-label="Supprimer définitivement la commande"
+        >
+          Supprimer définitivement
+        </button>
+      </div>
     </div>
   );
 });
 
-function MetaItem({
-  label,
-  value,
-  emphasize,
-}: {
-  label: string;
-  value: string;
-  emphasize?: boolean;
-}) {
-  return (
-    <div style={styles.metaItem} className="orders-meta-item">
-      <span style={styles.metaLabel} className="orders-meta-label">{label}</span>
-      <span style={{ ...styles.metaValue, ...(emphasize ? styles.metaValueStrong : {}) }} className="orders-meta-value">
-        {value}
-      </span>
-    </div>
-  );
-}
-
 function SkeletonCard() {
   return (
     <div style={styles.skeletonCard}>
-      <div style={{ ...styles.skeletonBlock, width: '35%', height: 14 }} />
-      <div style={{ ...styles.skeletonBlock, width: '60%', height: 12, marginTop: 12 }} />
-      <div style={{ ...styles.skeletonBlock, width: '45%', height: 12, marginTop: 8 }} />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+        <div style={{ ...styles.skeletonBlock, width: 110, height: 24, borderRadius: 20 }} />
+        <div style={{ ...styles.skeletonBlock, width: '25%', height: 14 }} />
+        <div style={{ ...styles.skeletonBlock, width: '15%', height: 14, marginLeft: 'auto' }} />
+      </div>
     </div>
   );
 }
@@ -994,10 +1153,12 @@ function ConfirmDialog({
   message,
   onCancel,
   onConfirm,
+  confirmLabel = 'Supprimer',
 }: {
   message: string;
   onCancel: () => void;
   onConfirm: () => void;
+  confirmLabel?: string;
 }) {
   return (
     <div style={styles.overlay} className="orders-overlay" onClick={onCancel}>
@@ -1008,7 +1169,7 @@ function ConfirmDialog({
             Annuler
           </button>
           <button style={styles.dialogConfirm} className="orders-dialog-confirm" onClick={onConfirm} autoFocus>
-            Supprimer
+            {confirmLabel}
           </button>
         </div>
       </div>
@@ -1052,7 +1213,7 @@ const styles: Record<string, React.CSSProperties> = {
     width: 8,
     height: 8,
     borderRadius: '50%',
-    backgroundColor: COLORS.appleGreen,
+    backgroundColor: COLORS.brand,
     flexShrink: 0,
   },
   liveText: { fontSize: 'clamp(11px, 2vw, 13px)', color: COLORS.textMuted },
@@ -1067,18 +1228,6 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: 6,
   },
   headerActions: { display: 'flex', alignItems: 'center', gap: 'clamp(8px, 2vw, 10px)', flexWrap: 'wrap', width: 'auto' },
-  soundBtn: {
-    border: `1px solid ${COLORS.midGray}`,
-    backgroundColor: '#FFFFFF',
-    color: COLORS.textDark,
-    cursor: 'pointer',
-    borderRadius: 10,
-    width: 36,
-    height: 36,
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   totalBadge: {
     display: 'flex',
     alignItems: 'baseline',
@@ -1169,115 +1318,130 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 700,
     padding: '1px clamp(5px, 1vw, 7px)',
   },
-  list: { display: 'flex', flexDirection: 'column', gap: 'clamp(10px, 2vw, 12px)', width: '100%' },
-  card: {
+  list: { width: '100%' },
+  row: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 'clamp(12px, 2vw, 14px)',
-    border: `1px solid ${COLORS.midGray}`,
-    padding: 'clamp(10px, 2vw, 16px) clamp(12px, 2.5vw, 18px)',
+    borderRadius: 'clamp(10px, 1.5vw, 12px)',
     display: 'flex',
     flexDirection: 'column',
-    gap: 4,
+    gap: 'clamp(6px, 1vw, 8px)',
     width: '100%',
     boxSizing: 'border-box',
+    padding: 'clamp(10px, 1.5vw, 12px) clamp(14px, 2vw, 18px)',
   },
-  cardBody: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    gap: 'clamp(12px, 2vw, 16px)',
-    flexWrap: 'wrap',
-    width: '100%',
-  },
-  cardMain: { flex: '1 1 clamp(280px, 90vw, 420px)', minWidth: 0, width: '100%' },
-  cardTopRow: { display: 'flex', alignItems: 'center', gap: 'clamp(8px, 2vw, 10px)', marginBottom: 'clamp(8px, 2vw, 10px)', flexWrap: 'wrap' },
-  orderId: {
-    fontFamily: "'SFMono-Regular', Consolas, Menlo, monospace",
-    fontSize: 'clamp(11px, 2vw, 13px)',
-    color: COLORS.textMuted,
-    letterSpacing: '0.2px',
-  },
-  statusBadge: {
+  statusChip: {
     display: 'inline-flex',
     alignItems: 'center',
-    gap: 'clamp(4px, 1vw, 6px)',
-    fontSize: 'clamp(10px, 1.5vw, 12px)',
-    fontWeight: 700,
-    padding: 'clamp(2px, 0.5vw, 3px) clamp(8px, 1.5vw, 10px)',
+    gap: 6,
+    fontSize: 'clamp(11px, 1.6vw, 12.5px)',
+    fontWeight: 800,
+    padding: '5px 11px',
     borderRadius: 20,
+    whiteSpace: 'nowrap',
+    letterSpacing: '0.2px',
+    flexShrink: 0,
   },
   urgentDot: {
     width: 6,
     height: 6,
     borderRadius: '50%',
-    backgroundColor: COLORS.urgent,
     display: 'inline-block',
   },
-  metaGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(clamp(80px, 20vw, 120px), 1fr))',
-    columnGap: 'clamp(10px, 2vw, 18px)',
-    rowGap: 'clamp(6px, 1vw, 8px)',
-    width: '100%',
-  },
-  metaItem: { display: 'flex', flexDirection: 'column', minWidth: 0 },
-  metaLabel: {
-    fontSize: 'clamp(9px, 1.5vw, 11px)',
+  orderId: {
+    fontFamily: "'SFMono-Regular', Consolas, Menlo, monospace",
+    fontSize: 'clamp(10px, 1.5vw, 11.5px)',
+    fontWeight: 600,
     color: COLORS.textMuted,
-    textTransform: 'uppercase',
-    letterSpacing: '0.4px',
+    letterSpacing: '0.2px',
+    flexShrink: 0,
   },
-  metaValue: {
-    fontSize: 'clamp(12px, 2vw, 14px)',
+  clientName: {
+    fontSize: 'clamp(14px, 2vw, 16px)',
+    fontWeight: 800,
     color: COLORS.textDark,
-    fontWeight: 500,
+    lineHeight: 1.2,
     overflow: 'hidden',
-    whiteSpace: 'normal',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    flex: '1 1 140px',
+    minWidth: 0,
   },
-  metaValueStrong: { color: COLORS.appleGreenDark, fontWeight: 700 },
+  clientPhone: {
+    fontSize: 'clamp(11px, 1.6vw, 12.5px)',
+    color: COLORS.textMuted,
+    flexShrink: 0,
+  },
+  totalValue: {
+    fontSize: 'clamp(15px, 2.2vw, 18px)',
+    fontWeight: 800,
+    color: COLORS.brandDark,
+    whiteSpace: 'nowrap',
+    marginLeft: 'auto',
+    flexShrink: 0,
+  },
+  waitBadge: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 3,
+    fontSize: 'clamp(10px, 1.5vw, 11.5px)',
+    fontWeight: 700,
+    flexShrink: 0,
+  },
+  metaChipNeutral: {
+    fontSize: 'clamp(10px, 1.5vw, 11.5px)',
+    fontWeight: 600,
+    padding: '3px 9px',
+    borderRadius: 20,
+    backgroundColor: COLORS.lightGray,
+    color: COLORS.textMuted,
+    whiteSpace: 'nowrap',
+    flexShrink: 0,
+    maxWidth: 220,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
   notes: {
-    marginTop: 'clamp(8px, 2vw, 10px)',
-    marginBottom: 0,
+    margin: 0,
     fontSize: 'clamp(11px, 2vw, 13px)',
     color: COLORS.textMuted,
     fontStyle: 'italic',
   },
-  cardActions: {
+  rowActions: {
     display: 'flex',
     alignItems: 'center',
     gap: 'clamp(6px, 1.5vw, 8px)',
-    flexShrink: 0,
     flexWrap: 'wrap',
-    justifyContent: 'flex-end',
     width: '100%',
+    paddingTop: 4,
+    borderTop: `1px solid rgba(32,34,31,0.06)`,
+    marginTop: 2,
   },
   primaryActionBtn: {
     border: 'none',
     color: '#FFFFFF',
-    fontSize: 'clamp(11px, 2vw, 13px)',
+    fontSize: 'clamp(11.5px, 2vw, 13px)',
     fontWeight: 700,
-    padding: 'clamp(8px, 1.5vw, 9px) clamp(12px, 2vw, 14px)',
+    padding: 'clamp(9px, 1.5vw, 10px) clamp(14px, 2vw, 16px)',
     borderRadius: 10,
     whiteSpace: 'nowrap',
     cursor: 'pointer',
+    flex: '1 1 auto',
   },
   expandToggle: {
-    marginTop: 'clamp(8px, 2vw, 10px)',
     border: 'none',
-    background: 'none',
-    color: COLORS.appleGreenDark,
-    fontSize: 'clamp(11px, 2vw, 13px)',
-    fontWeight: 700,
-    padding: 0,
+    background: COLORS.lightGray,
+    color: COLORS.brandDark,
+    padding: 6,
+    borderRadius: 8,
     cursor: 'pointer',
     display: 'inline-flex',
     alignItems: 'center',
-    gap: 4,
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   itemsPanel: {
-    marginTop: 'clamp(6px, 1.5vw, 8px)',
-    paddingTop: 'clamp(10px, 2vw, 12px)',
-    borderTop: `1px solid ${COLORS.lightGray}`,
+    paddingTop: 'clamp(8px, 1.5vw, 10px)',
+    borderTop: `1px solid ${COLORS.midGray}`,
     display: 'flex',
     flexDirection: 'column',
     gap: 'clamp(8px, 1.5vw, 10px)',
@@ -1327,6 +1491,7 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
     outline: 'none',
   },
+  printRow: { display: 'flex', gap: 'clamp(6px, 1.5vw, 8px)', flexWrap: 'wrap', flex: '1 1 auto' },
   deleteBtn: {
     border: 'none',
     backgroundColor: 'transparent',
@@ -1350,9 +1515,10 @@ const styles: Record<string, React.CSSProperties> = {
   emptyText: { fontSize: 'clamp(11px, 2vw, 14px)', color: COLORS.textMuted, margin: 0 },
   skeletonCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 'clamp(12px, 2vw, 14px)',
+    borderRadius: 'clamp(10px, 1.5vw, 12px)',
     border: `1px solid ${COLORS.midGray}`,
-    padding: 'clamp(12px, 2vw, 18px) clamp(14px, 3vw, 20px)',
+    padding: 'clamp(12px, 2vw, 16px) clamp(14px, 2.5vw, 18px)',
+    overflow: 'hidden',
   },
   skeletonBlock: {
     backgroundColor: COLORS.lightGray,
@@ -1361,7 +1527,7 @@ const styles: Record<string, React.CSSProperties> = {
   overlay: {
     position: 'fixed',
     inset: 0,
-    backgroundColor: 'rgba(46,46,43,0.35)',
+    backgroundColor: 'rgba(32,34,31,0.35)',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1390,26 +1556,28 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
   },
   printOrderBtn: {
-    border: '1px solid #128171',
+    border: `1px solid ${COLORS.brand}`,
     backgroundColor: '#FFFFFF',
-    color: '#128171',
+    color: COLORS.brand,
     fontSize: 'clamp(11px, 2vw, 13px)',
     fontWeight: 700,
     padding: 'clamp(8px, 1.5vw, 9px) clamp(10px, 2vw, 12px)',
     borderRadius: 10,
     cursor: 'pointer',
     whiteSpace: 'nowrap',
+    flex: '1 1 auto',
   },
   printDeliveryBtn: {
-    border: '1px solid #5B57A6',
+    border: '1px solid #7C3AED',
     backgroundColor: '#FFFFFF',
-    color: '#5B57A6',
+    color: '#7C3AED',
     fontSize: 'clamp(11px, 2vw, 13px)',
     fontWeight: 700,
     padding: 'clamp(8px, 1.5vw, 9px) clamp(10px, 2vw, 12px)',
     borderRadius: 10,
     cursor: 'pointer',
     whiteSpace: 'nowrap',
+    flex: '1 1 auto',
   },
   dialogConfirm: {
     border: 'none',

@@ -25,7 +25,7 @@ body{
 
 .login-card{
 
-    width:400px;
+    width:min(400px, 100%);
 
     background:white;
 
@@ -135,4 +135,11 @@ body{
 
     border-radius:10px;
 
+}
+
+@media (max-width: 480px){
+    .login-page{ padding: 14px; align-items: flex-start; padding-top: max(14px, 8vh); }
+    .login-card{ border-radius: 16px; padding: 24px 18px; }
+    .login-brand{ gap: 10px; }
+    .login-card h1{ font-size: 1.45rem; }
 }
