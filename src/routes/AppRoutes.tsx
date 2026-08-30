@@ -7,11 +7,13 @@ import MainLayout from "../layout/MainLayout";
 import SignUpPage from "../features/auth/views/SignUp";
 import DashboardScreen from "../features/dashboards/views/DashboardScreen";
 import OrdersScreen from "../features/orders/views/OrdersScreen";
+import ArchivesScreen from "../features/orders/views/ArchivesScreen";
 import CategoriesScreen from "../features/categories/views/CategoriesScreen";
 import ProductsScreen from "../features/products/views/ProductsScreen";
 import ClientScreen from "../features/clients/views/Client";
 import AddComboPackPage from "../features/combos/views/ComboManager";
 import CallRequestsScreen from "../features/callRequests/views/CallRequestsScreen";
+import NotificationsScreen from "../features/notifications/views/NotificationsScreen";
 import PolitiqueConfidentialite from "../features/legal/views/PolitiqueConfidentialite";
 import ConditionUtilisation from "../features/legal/views/ConditionUtilisation";
 
@@ -33,10 +35,12 @@ export default function AppRoutes() {
         >
           <Route path="/dashboard" element={<DashboardScreen />} />
           <Route path="/commandes" element={<OrdersScreen />} />
+          <Route path="/archives" element={<ArchivesScreen />} />
           <Route path="/categories" element={<CategoriesScreen />} />
           <Route path="/combo" element={<AddComboPackPage/>}/>
           <Route path="/menu" element={<ProductsScreen />} />
           <Route path="/clients" element={<ClientScreen />} />
+          <Route path="/notifications" element={<NotificationsScreen />} />
           <Route path="/demandes-rappel" element={<CallRequestsScreen />} />
  
         </Route>

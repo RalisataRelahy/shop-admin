@@ -88,7 +88,8 @@ export default function ProductsPage() {
         *,
         categories(name),
         product_variants(*)
-       `);
+       `)
+       .order("name", {ascending:true});
     if (error) {
       console.error(error);
       setErrorMessage(error.message);
