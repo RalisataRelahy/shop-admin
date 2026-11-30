@@ -1,181 +1,243 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import "./NotificationsScreen.css";
+import { supabase } from "../../../supabase/config";
+import { FunctionsHttpError } from "@supabase/supabase-js";
+import { Trash2 } from "lucide-react";
 
-type NotificationType = "promotion" | "nouveaute" | "personnalise";
-type NotificationAudience = "tous" | "fideles" | "nouveaux" | "inactifs" | "segment";
-type NotificationStatus = "brouillon" | "envoyee";
+type NotificationType = "promotion" | "nouveauté" | "information";
+type NotificationAudience = "tous" | "nouveaux";
 
 interface NotificationDraft {
   title: string;
   message: string;
   type: NotificationType;
   audience: NotificationAudience;
-  channelEmail: boolean;
-  channelPush: boolean;
-  channelSms: boolean;
-  ctaLabel: string;
-  ctaUrl: string;
-  priority: "faible" | "normale" | "haute";
 }
 
-interface NotificationCampaign {
+// Ligne brute telle que stockée dans la table `notification` de Supabase
+interface NotificationRow {
   id: number;
+  user_id: string;
+  title: string;
+  body: string;
+  type: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+// Une "campagne" = un envoi groupé, reconstitué à partir de plusieurs lignes
+// (une ligne par destinataire) ayant le même titre/message/type envoyés à la même minute.
+interface NotificationCampaign {
+  key: string;
+  notificationIds: number[];
   title: string;
   message: string;
-  type: NotificationType;
-  audience: NotificationAudience;
-  channels: string[];
-  ctaLabel: string;
-  ctaUrl: string;
-  priority: string;
-  status: NotificationStatus;
+  type: string;
   sentAt: string;
   recipientCount: number;
+  readCount: number;
 }
 
-const STORAGE_KEY = "shop-admin-notifications";
+const DRAFTS_STORAGE_KEY = "shop-admin-notification-drafts";
 
 const defaultDraft: NotificationDraft = {
   title: "Offre spéciale du week-end",
   message:
-    "Profitez de -20% sur vos plats préférés jusqu’à dimanche. Commandez maintenant pour savourer une offre limitée.",
+    "Profitez de -20% sur vos plats préférés jusqu'à dimanche. Commandez maintenant pour savourer une offre limitée.",
   type: "promotion",
   audience: "tous",
-  channelEmail: true,
-  channelPush: true,
-  channelSms: false,
-  ctaLabel: "Commander",
-  ctaUrl: "/menu",
-  priority: "haute",
 };
-
-const seededCampaigns: NotificationCampaign[] = [
-  {
-    id: 1,
-    title: "Promotion déjeuner",
-    message: "-15% sur les menus du midi pour nos clients fidèles.",
-    type: "promotion",
-    audience: "fideles",
-    channels: ["email", "push"],
-    ctaLabel: "Voir l’offre",
-    ctaUrl: "/menu",
-    priority: "normale",
-    status: "envoyee",
-    sentAt: "2026-08-27T09:30:00",
-    recipientCount: 214,
-  },
-  {
-    id: 2,
-    title: "Nouveau menu signature",
-    message: "Découvrez notre nouvelle recette inspirée des saveurs locales.",
-    type: "nouveaute",
-    audience: "nouveaux",
-    channels: ["push"],
-    ctaLabel: "Découvrir",
-    ctaUrl: "/menu",
-    priority: "haute",
-    status: "brouillon",
-    sentAt: "2026-08-24T16:00:00",
-    recipientCount: 86,
-  },
-];
 
 const audienceLabel: Record<NotificationAudience, string> = {
   tous: "Tous les clients",
-  fideles: "Clients fidèles",
   nouveaux: "Nouveaux clients",
-  inactifs: "Clients inactifs",
-  segment: "Segment personnalisé",
 };
 
-const typeLabel: Record<NotificationType, string> = {
+const typeLabel: Record<string, string> = {
   promotion: "Promotion",
   nouveaute: "Nouvelle offre",
-  personnalise: "Personnalisé",
+  information: "Information",
 };
 
-const countByAudience: Record<NotificationAudience, number> = {
-  tous: 1248,
-  fideles: 412,
-  nouveaux: 180,
-  inactifs: 76,
-  segment: 264,
-};
+// Regroupe les lignes individuelles (une par user_id) en "campagnes"
+// en se basant sur titre + type + minute d'envoi.
+function groupRowsIntoCampaigns(rows: NotificationRow[]): NotificationCampaign[] {
+  const groups = new Map<string, NotificationCampaign>();
+
+  for (const row of rows) {
+    const minuteBucket = row.created_at.slice(0, 16); // yyyy-MM-ddTHH:mm
+    const key = `${row.title}__${row.type}__${minuteBucket}`;
+
+    const existing = groups.get(key);
+    if (existing) {
+      existing.notificationIds.push(row.id);
+      existing.recipientCount += 1;
+      if (row.is_read) existing.readCount += 1;
+      if (row.created_at < existing.sentAt) existing.sentAt = row.created_at;
+    } else {
+      groups.set(key, {
+        key,
+        notificationIds: [row.id],
+        title: row.title,
+        message: row.body,
+        type: row.type,
+        sentAt: row.created_at,
+        recipientCount: 1,
+        readCount: row.is_read ? 1 : 0,
+      });
+    }
+  }
+
+  return Array.from(groups.values()).sort(
+    (a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime()
+  );
+}
 
 export default function NotificationsScreen() {
   const [draft, setDraft] = useState<NotificationDraft>(defaultDraft);
-  const [campaigns, setCampaigns] = useState<NotificationCampaign[]>(() => {
+  const [drafts, setDrafts] = useState<NotificationDraft[]>(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      return raw ? (JSON.parse(raw) as NotificationCampaign[]) : seededCampaigns;
+      const raw = localStorage.getItem(DRAFTS_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as NotificationDraft[]) : [];
     } catch {
-      return seededCampaigns;
+      return [];
     }
   });
+  const [campaigns, setCampaigns] = useState<NotificationCampaign[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [clientCount, setClientCount] = useState(0);
+  const [loadingClientCount, setLoadingClientCount] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [deletingCampaignKey, setDeletingCampaignKey] = useState<string | null>(null);
   const [lastAction, setLastAction] = useState<string>("");
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(campaigns));
-  }, [campaigns]);
+    localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(drafts));
+  }, [drafts]);
 
-  const recipientCount = useMemo(() => countByAudience[draft.audience], [draft.audience]);
+  const loadHistory = useCallback(async () => {
+    setLoadingHistory(true);
+    setHistoryError(null);
 
-  const channelsEnabled = [
-    draft.channelEmail ? "Email" : null,
-    draft.channelPush ? "Push" : null,
-    draft.channelSms ? "SMS" : null,
-  ].filter(Boolean) as string[];
+    const { data, error } = await supabase
+      .from("notifications")
+      .select("id, user_id, title, body, type, is_read, created_at")
+      .order("created_at", { ascending: false })
+      .eq("type","promotion")
+      .limit(500);
+
+    if (error) {
+      setHistoryError(error.message);
+      setLoadingHistory(false);
+      return;
+    }
+
+    setCampaigns(groupRowsIntoCampaigns((data ?? []) as NotificationRow[]));
+    setLoadingHistory(false);
+  }, []);
+
+  const loadClientCount = useCallback(async () => {
+    setLoadingClientCount(true);
+    const { count, error } = await supabase
+      .from("profiles")
+      .select("id", { count: "exact", head: true })
+      .eq("role", "client");
+
+    if (error) {
+      setHistoryError(`Impossible de compter les clients : ${error.message}`);
+    } else {
+      setClientCount(count ?? 0);
+    }
+    setLoadingClientCount(false);
+  }, []);
+
+  useEffect(() => {
+    loadHistory();
+    loadClientCount();
+  }, [loadHistory, loadClientCount]);
+
+  const recipientCount = useMemo(() => clientCount, [clientCount]);
 
   const updateDraft = <K extends keyof NotificationDraft>(field: K, value: NotificationDraft[K]) => {
-    setDraft((current) => ({
-      ...current,
-      [field]: value,
-    }));
+    setDraft((current) => ({ ...current, [field]: value }));
   };
 
   const saveAsDraft = () => {
-    setSaving(true);
-    const campaign: NotificationCampaign = {
-      id: Date.now(),
-      title: draft.title.trim() || "Notification sans titre",
-      message: draft.message.trim() || "Votre message personnalisé",
-      type: draft.type,
-      audience: draft.audience,
-      channels: channelsEnabled,
-      ctaLabel: draft.ctaLabel.trim() || "Découvrir",
-      ctaUrl: draft.ctaUrl.trim() || "/menu",
-      priority: draft.priority,
-      status: "brouillon",
-      sentAt: new Date().toISOString(),
-      recipientCount,
-    };
-
-    setCampaigns((current) => [campaign, ...current]);
-    setLastAction("Brouillon sauvegardé avec succès.");
-    setSaving(false);
+    setDrafts((current) => [draft, ...current]);
+    setLastAction("Brouillon enregistré localement.");
   };
 
-  const sendNotification = () => {
-    setSaving(true);
-    const campaign: NotificationCampaign = {
-      id: Date.now(),
-      title: draft.title.trim() || "Notification sans titre",
-      message: draft.message.trim() || "Votre message personnalisé",
-      type: draft.type,
-      audience: draft.audience,
-      channels: channelsEnabled,
-      ctaLabel: draft.ctaLabel.trim() || "Découvrir",
-      ctaUrl: draft.ctaUrl.trim() || "/menu",
-      priority: draft.priority,
-      status: "envoyee",
-      sentAt: new Date().toISOString(),
-      recipientCount,
-    };
+  const removeDraft = (index: number) => {
+    setDrafts((current) => current.filter((_, i) => i !== index));
+  };
 
-    setCampaigns((current) => [campaign, ...current]);
-    setLastAction(`Notification envoyée à ${recipientCount} clients.`);
-    setSaving(false);
+  const deleteCampaign = async (campaign: NotificationCampaign) => {
+    if (!window.confirm(`Supprimer la campagne « ${campaign.title} » et ses notifications ?`)) return;
+
+    setDeletingCampaignKey(campaign.key);
+    const previousCampaigns = campaigns;
+    setCampaigns((current) => current.filter((item) => item.key !== campaign.key));
+
+    const { error } = await supabase.from("notifications").delete().in("id", campaign.notificationIds);
+    if (error) {
+      setCampaigns(previousCampaigns);
+      setHistoryError(`Impossible de supprimer la campagne : ${error.message}`);
+      setDeletingCampaignKey(null);
+      return;
+    }
+
+    setLastAction("Campagne supprimée.");
+    setDeletingCampaignKey(null);
+  };
+
+  const sendNotification = async () => {
+    if (!draft.title.trim()) {
+      setLastAction("Veuillez saisir un titre.");
+      return;
+    }
+    if (!draft.message.trim()) {
+      setLastAction("Veuillez saisir un message.");
+      return;
+    }
+
+    setSaving(true);
+
+    try {
+      const { data, error } = await supabase.functions.invoke("send-custom-notification", {
+        body: {
+          title: draft.title.trim(),
+          body: draft.message.trim(),
+          type: draft.type,
+          audiance:draft.audience,
+        },
+      });
+
+      if (error) throw error;
+      if (!data?.success) {
+        throw new Error(data?.error || "Erreur lors de l'envoi");
+      }
+
+      setLastAction(
+        `Notification envoyée avec succès à ${data.total_users ?? recipientCount} client(s)${
+          data.success_count != null ? ` sur ${data.success_count} appareil(s)` : ""
+        }.`
+      );
+
+      // Recharge l'historique depuis la table `notification` pour refléter l'envoi réel
+      await loadHistory();
+    } catch (error) {
+      console.error("Erreur lors de l'envoi de la notification :", error);
+      if (error instanceof FunctionsHttpError) {
+        const errorData = await error.context.json();
+        console.error("Erreur Edge Function :", errorData);
+      }
+      setLastAction(
+        error instanceof Error ? error.message : "Erreur lors de l'envoi de la notification."
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -200,21 +262,25 @@ export default function NotificationsScreen() {
             <div className="notif-grid">
               <label className="notif-field">
                 <span>Type</span>
-                <select value={draft.type} onChange={(e) => updateDraft("type", e.target.value as NotificationType)}>
+                <select
+                  value={draft.type}
+                  onChange={(e) => updateDraft("type", e.target.value as NotificationType)}
+                >
                   <option value="promotion">Promotion</option>
                   <option value="nouveaute">Nouvelle offre</option>
-                  <option value="personnalise">Personnalisé</option>
+                  <option value="information">Information</option>
                 </select>
               </label>
 
               <label className="notif-field">
                 <span>Audience</span>
-                <select value={draft.audience} onChange={(e) => updateDraft("audience", e.target.value as NotificationAudience)}>
+                <select
+                  value={draft.audience}
+                  onChange={(e) => updateDraft("audience", e.target.value as NotificationAudience)}
+                >
                   <option value="tous">Tous les clients</option>
-                  <option value="fideles">Clients fidèles</option>
+        
                   <option value="nouveaux">Nouveaux clients</option>
-                  <option value="inactifs">Clients inactifs</option>
-                  <option value="segment">Segment personnalisé</option>
                 </select>
               </label>
             </div>
@@ -238,70 +304,11 @@ export default function NotificationsScreen() {
               />
             </label>
 
-            <div className="notif-grid">
-              <label className="notif-field">
-                <span>Priorité</span>
-                <select value={draft.priority} onChange={(e) => updateDraft("priority", e.target.value as NotificationDraft["priority"])}>
-                  <option value="faible">Faible</option>
-                  <option value="normale">Normale</option>
-                  <option value="haute">Haute</option>
-                </select>
-              </label>
-
-              <div className="notif-field">
-                <span>Destinataires estimés</span>
-                <div className="notif-metric">{recipientCount} clients</div>
-              </div>
-            </div>
-
             <div className="notif-field">
-              <span>Canaux</span>
-              <div className="notif-checklist">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={draft.channelEmail}
-                    onChange={(e) => updateDraft("channelEmail", e.target.checked)}
-                  />
-                  Email
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={draft.channelPush}
-                    onChange={(e) => updateDraft("channelPush", e.target.checked)}
-                  />
-                  Push mobile
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={draft.channelSms}
-                    onChange={(e) => updateDraft("channelSms", e.target.checked)}
-                  />
-                  SMS
-                </label>
+              <span>Destinataires estimés</span>
+              <div className="notif-metric">
+                {loadingClientCount ? "Calcul en cours..." : `${recipientCount} clients inscrits`}
               </div>
-            </div>
-
-            <div className="notif-grid">
-              <label className="notif-field">
-                <span>Libellé du bouton</span>
-                <input
-                  value={draft.ctaLabel}
-                  onChange={(e) => updateDraft("ctaLabel", e.target.value)}
-                  placeholder="Commander"
-                />
-              </label>
-
-              <label className="notif-field">
-                <span>Lien</span>
-                <input
-                  value={draft.ctaUrl}
-                  onChange={(e) => updateDraft("ctaUrl", e.target.value)}
-                  placeholder="/menu"
-                />
-              </label>
             </div>
 
             <div className="notif-actions">
@@ -318,27 +325,9 @@ export default function NotificationsScreen() {
             <h2>Prévisualisation</h2>
 
             <div className="notif-preview-card">
-              <span className={`notif-tag notif-tag-${draft.type}`}>
-                {typeLabel[draft.type]}
-              </span>
+              <span className={`notif-tag notif-tag-${draft.type}`}>{typeLabel[draft.type]}</span>
               <h3>{draft.title || "Titre de votre notification"}</h3>
               <p>{draft.message || "Votre message personnalisé ici..."}</p>
-
-              <div className="notif-cta-row">
-                {channelsEnabled.length > 0 ? (
-                  channelsEnabled.map((channel) => (
-                    <span key={channel} className="notif-pill">
-                      {channel}
-                    </span>
-                  ))
-                ) : (
-                  <span className="notif-pill muted">Aucun canal sélectionné</span>
-                )}
-              </div>
-
-              <button className="notif-preview-btn">
-                {draft.ctaLabel || "Découvrir"}
-              </button>
             </div>
 
             <div className="notif-summary">
@@ -347,38 +336,77 @@ export default function NotificationsScreen() {
                 <strong>{audienceLabel[draft.audience]}</strong>
               </div>
               <div>
-                <span>Canaux</span>
-                <strong>{channelsEnabled.length > 0 ? channelsEnabled.join(" • ") : "Aucun"}</strong>
+                <span>Destinataires estimés</span>
+                <strong>{recipientCount}</strong>
               </div>
             </div>
           </aside>
         </div>
 
+        {drafts.length > 0 && (
+          <section className="notif-panel">
+            <div className="notif-history-header">
+              <h2>Brouillons</h2>
+              <span>{drafts.length} éléments</span>
+            </div>
+            <div className="notif-list">
+              {drafts.map((d, i) => (
+                <article key={i} className="notif-item">
+                  <div className="notif-item-header">
+                    <div>
+                      <span className={`notif-tag notif-tag-${d.type}`}>{typeLabel[d.type]}</span>
+                      <h3>{d.title}</h3>
+                    </div>
+                    <button className="notif-btn-secondary" onClick={() => removeDraft(i)}>
+                      Supprimer
+                    </button>
+                  </div>
+                  <p>{d.message}</p>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
         <section className="notif-panel">
           <div className="notif-history-header">
-            <h2>Campagnes récentes</h2>
+            <h2>Campagnes envoyées</h2>
             <span>{campaigns.length} éléments</span>
           </div>
 
+          {loadingHistory && <p>Chargement de l'historique...</p>}
+          {historyError && <p className="notif-error">Erreur : {historyError}</p>}
+
           <div className="notif-list">
             {campaigns.map((campaign) => (
-              <article key={campaign.id} className="notif-item">
+              <article key={campaign.key} className="notif-item">
                 <div className="notif-item-header">
                   <div>
-                    <span className={`notif-tag notif-tag-${campaign.type}`}>{typeLabel[campaign.type]}</span>
+                    <span className={`notif-tag notif-tag-${campaign.type}`}>
+                      {typeLabel[campaign.type] ?? campaign.type}
+                    </span>
                     <h3>{campaign.title}</h3>
                   </div>
-                  <span className={`notif-status notif-status-${campaign.status}`}>
-                    {campaign.status === "envoyee" ? "Envoyée" : "Brouillon"}
-                  </span>
+                  <div className="notif-item-actions">
+                    <span className="notif-status notif-status-envoyee">Envoyée</span>
+                    <button
+                      className="notif-btn-danger"
+                      onClick={() => void deleteCampaign(campaign)}
+                      disabled={deletingCampaignKey === campaign.key}
+                      aria-label={`Supprimer la campagne ${campaign.title}`}
+                      title="Supprimer la campagne"
+                    >
+                      <Trash2 size={16} />
+                      {deletingCampaignKey === campaign.key ? "Suppression..." : "Supprimer"}
+                    </button>
+                  </div>
                 </div>
 
                 <p>{campaign.message}</p>
 
                 <div className="notif-meta">
-                  <span>{audienceLabel[campaign.audience]}</span>
-                  <span>{campaign.channels.join(" • ") || "Aucun canal"}</span>
                   <span>{campaign.recipientCount} destinataires</span>
+                  <span>{campaign.readCount} lue(s)</span>
                   <span>{new Date(campaign.sentAt).toLocaleString("fr-FR")}</span>
                 </div>
               </article>

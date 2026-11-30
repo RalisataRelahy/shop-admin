@@ -556,6 +556,14 @@
     align-items: flex-start;
     gap: 12px;
   }
+
+  .prod-form { padding: 18px; }
+  .prod-form-actions { flex-wrap: wrap; }
+  .prod-form-actions > * { flex: 1 1 150px; }
+  .variant-row { grid-template-columns: minmax(0, 1fr) 90px; }
+  .variant-row .prod-btn-danger { grid-column: 1 / -1; justify-self: start; }
+  .prod-card-image { height: auto; }
+  .prod-card-top, .prod-card-actions { align-items: flex-start; flex-wrap: wrap; }
 }
 
 /* Respect des préférences de mouvement réduit */

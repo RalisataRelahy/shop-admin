@@ -86,7 +86,9 @@ export const uploadProductImage = async (file: File, customFileName?: string) =>
       .replace(/-+/g, "-")                   // Évite les doubles tirets successifs
       .toLowerCase();                        // Force les minuscules pour la cohérence URL
 
-    fileName = `${cleanName}.jpg`;
+    // Un chemin unique permet de conserver le cache longue durée sans
+    // réafficher une ancienne image lorsqu'un produit est remplacé.
+    fileName = `${cleanName}-${crypto.randomUUID()}.jpg`;
   }
 
   const filePath = `products/${fileName}`;

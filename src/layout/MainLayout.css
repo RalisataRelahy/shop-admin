@@ -26,7 +26,7 @@
 /* Tablette : sidebar réduite (si tu appliques le mode icônes seules) */
 @media (max-width: 1024px) and (min-width: 769px) {
     .main-content {
-        margin-left: 72px;
+        margin-left: 220px;
     }
 }
 

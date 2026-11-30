@@ -57,6 +57,24 @@ const emptyForm: ProductFormState = {
   ],
 };
 
+const getOptimizedImageUrl = (
+  url: string | null | undefined,
+  width = 640,
+  height?: number,
+  quality = 80
+) => {
+  if (!url || url.startsWith("data:")) return url ?? "";
+
+  const params = new URLSearchParams();
+  params.set("width", String(width));
+  params.set("quality", String(quality));
+  if (height) params.set("height", String(height));
+  params.set("resize", "cover");
+
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}${params.toString()}`;
+};
+
 export default function ProductsPage() {
   const [products, setProducts] = useState<ProductsModel[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -624,6 +642,8 @@ export default function ProductsPage() {
                       src={previewImage}
                       alt="Aperçu de l'image"
                       className="prod-image-preview"
+                      loading="lazy"
+                      decoding="async"
                     />
                     <div className="prod-image-preview-info">
                       <span className="prod-image-confirmed">Aperçu prêt</span>
@@ -645,9 +665,11 @@ export default function ProductsPage() {
                 {form.image_url && (
                   <div className="prod-image-preview-card">
                     <img
-                      src={form.image_url}
+                      src={getOptimizedImageUrl(form.image_url, 900, 500, 80)}
                       alt="Image envoyée"
                       className="prod-image-preview"
+                      loading="lazy"
+                      decoding="async"
                     />
                     <div className="prod-image-preview-info">
                       <span className="prod-image-confirmed">✓ Image actuelle</span>
@@ -715,8 +737,13 @@ export default function ProductsPage() {
                 <div className="prod-card-image">
                   {product.image_url ? (
                     <img
-                      src={`${product.image_url}?v=${Date.now()}`}
+                      src={getOptimizedImageUrl(product.image_url, 480, 320, 80)}
+                      srcSet={`${getOptimizedImageUrl(product.image_url, 320, 220, 80)} 320w, ${getOptimizedImageUrl(product.image_url, 480, 320, 80)} 480w, ${getOptimizedImageUrl(product.image_url, 720, 480, 80)} 720w`}
+                      sizes="(max-width: 640px) 100vw, 320px"
                       alt={product.name}
+                      loading="lazy"
+                      decoding="async"
+                      fetchPriority="low"
                     />
                   ) : (
                     <div className="prod-card-image-placeholder">Pas d'image</div>

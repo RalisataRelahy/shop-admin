@@ -236,3 +236,16 @@
 .cat-btn-danger:hover {
   background: var(--cat-danger-soft);
 }
+
+@media (max-width: 680px) {
+  .cat-page { padding: 24px 0; }
+  .cat-container { width: calc(100% - 28px); }
+  .cat-title { font-size: 24px; }
+  .cat-subtitle { font-size: 15px; margin-bottom: 18px; }
+  .cat-add-bar { flex-direction: column; }
+  .cat-input, .cat-btn-primary { width: 100%; }
+  .cat-row { align-items: stretch; flex-direction: column; gap: 10px; padding: 12px; }
+  .cat-name { padding: 2px 0; }
+  .cat-actions { justify-content: flex-end; flex-wrap: wrap; }
+  .cat-edit-input { margin-right: 0; width: 100%; }
+}

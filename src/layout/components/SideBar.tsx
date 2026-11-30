@@ -7,15 +7,14 @@ import LogoImage from '../../assets/shop_logo.png';
 
 const listBtn = [
     { name: "Dashboard", path: "/" },
-    { name: "Gestion Commandes", path: "/commandes" },
-    { name: "Archives", path: "/archives" },
+    { name: "Gestion des Commandes", path: "/commandes" },
+    { name: "Gestion des Archives", path: "/archives" },
     { name: "Gestion Catégories-plats", path: "/categories" },
     { name: "Gestion Menu", path: "/menu" },
     {name:"Gestion des combos", path:"/combo"},
-    { name: "Gestion Clients", path: "/clients" },
-    { name: "Notifications", path: "/notifications" },
+    { name: "Gestion des Clients", path: "/clients" },
+    { name: "Gestion des Notifications", path: "/notifications" },
     { name: "Demandes de rappel", path: "/demandes-rappel" },
-
 ];
 
 export default function SideBar() {
